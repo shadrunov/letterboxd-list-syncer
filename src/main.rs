@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::Parser;
 use config::Config;
-use letterboxd::{LetterboxdClient, merge_recent_tagged_films};
+use letterboxd::{LetterboxdClient, list_is_current, merge_recent_tagged_films};
 use url::Url;
 
 const REPOSITORY_URL: &str = "https://github.com/shadrunov/letterboxd-list-syncer";
@@ -58,10 +58,15 @@ async fn main() -> Result<()> {
         if !args.dry_run {
             match client.inspect_target(&target_url).await? {
                 Some(target) => {
-                    client
-                        .replace_list(&target, &pair.target, &description, &source.films)
-                        .await?;
-                    println!("Updated {target_url}");
+                    let current = client.fetch_owned_list_contents(&target_url).await?;
+                    if list_is_current(&current, &source.films, &description) {
+                        println!("{target_url} is already current");
+                    } else {
+                        client
+                            .replace_list(&target, &pair.target, &description, &source.films)
+                            .await?;
+                        println!("Updated {target_url}");
+                    }
                 }
                 None => {
                     let created = client

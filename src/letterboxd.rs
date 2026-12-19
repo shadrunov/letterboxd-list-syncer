@@ -171,6 +171,15 @@ impl LetterboxdClient {
     }
 
     pub async fn fetch_owned_list(&self, url: &Url) -> Result<SourceList> {
+        let list = self.fetch_owned_list_contents(url).await?;
+        if list.films.is_empty() {
+            bail!("no films found at {url}");
+        }
+        Ok(list)
+    }
+
+    /// Reads an owned list, returning an empty film list instead of failing.
+    pub async fn fetch_owned_list_contents(&self, url: &Url) -> Result<SourceList> {
         let mut films = Vec::new();
         let mut seen = HashSet::new();
         let mut description = String::new();
@@ -194,9 +203,6 @@ impl LetterboxdClient {
             }
             let parsed = parse_films(&html)?;
             if parsed.is_empty() {
-                if page == 1 {
-                    bail!("no films found at {url}");
-                }
                 break;
             }
 
@@ -710,6 +716,34 @@ pub fn merge_recent_tagged_films(target: &[Film], recent: &[Film]) -> Result<Opt
     }
 }
 
+/// Whether an existing list already has these films (in order) and this description.
+///
+/// `current.description` is the rendered text scraped from the list page, while
+/// `description` is the raw markup we would save, so both are reduced to their
+/// visible text with whitespace collapsed before comparing.
+pub fn list_is_current(current: &SourceList, films: &[Film], description: &str) -> bool {
+    current.films.len() == films.len()
+        && current
+            .films
+            .iter()
+            .zip(films)
+            .all(|(current, wanted)| current.lid == wanted.lid)
+        && collapse_whitespace(&current.description) == visible_text(description)
+}
+
+fn visible_text(markup: &str) -> String {
+    collapse_whitespace(
+        &Html::parse_fragment(markup)
+            .root_element()
+            .text()
+            .collect::<String>(),
+    )
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn parse_description(html: &str) -> Result<String> {
     let document = Html::parse_document(html);
     let description_selector = Selector::parse(".list-title-intro .body-text.-prose.-hero")
@@ -887,6 +921,31 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("refusing to reorder"));
+    }
+
+    #[test]
+    fn detects_unchanged_list() {
+        let description = "Intro.\n\nsynced from <a href=\"https://letterboxd.com/x/list/y/\">x's list</a> by <a href=\"https://github.com/z\">syncer</a>";
+        let current = SourceList {
+            description: "Intro.\n\nsynced from x's list by syncer".to_owned(),
+            films: vec![film("a"), film("b")],
+        };
+        assert!(list_is_current(
+            &current,
+            &[film("a"), film("b")],
+            description
+        ));
+        assert!(!list_is_current(
+            &current,
+            &[film("b"), film("a")],
+            description
+        ));
+        assert!(!list_is_current(&current, &[film("a")], description));
+        assert!(!list_is_current(
+            &current,
+            &[film("a"), film("b")],
+            "Changed.\n\nsynced from x's list by syncer"
+        ));
     }
 
     #[test]
